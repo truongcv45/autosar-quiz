@@ -21,7 +21,7 @@ def _get_api_key() -> str:
 
 OPENROUTER_API_KEY = _get_api_key()
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
-DEFAULT_MODEL_ID = "google/gemini-2.0-flash-001"
+DEFAULT_MODEL_ID = "google/gemini-2.5-flash-lite"
 PROMPT_FILE = os.path.join(os.path.dirname(__file__), "prompt_template.txt")
 
 NUM_QUESTIONS = 20
@@ -38,6 +38,63 @@ DIFFICULTIES = {
     "Easy":   {"label": "🟢 Easy",   "desc": "Câu hỏi cơ bản, phù hợp người mới bắt đầu."},
     "Medium": {"label": "🟡 Medium", "desc": "Câu hỏi trung cấp, yêu cầu hiểu biết vừa phải."},
     "Hard":   {"label": "🔴 Hard",   "desc": "Câu hỏi nâng cao, dành cho chuyên gia."},
+}
+
+SUBTOPICS = {
+    "C_LANGUAGE": [
+        "Pointers & Memory Layout",
+        "Keywords: volatile, static, const, extern",
+        "Bitwise Operations & Bit-masking",
+        "Structs, Unions & Memory Alignment",
+        "Preprocessor Macros & Conditional Compilation",
+        "MISRA C Guidelines",
+        "Build Process: Compilation & Linking",
+        "Linker Scripts & Map Files",
+        "Interrupt Service Routines (ISR) & Reentrancy",
+        "Atomic Operations & Critical Sections",
+        "Fixed-width Integer Types (stdint.h)",
+        "AUTOSAR Memory Mapping & Compiler Abstraction",
+    ],
+    "AUTOSAR": [
+        "Classic Platform Architecture Overview",
+        "Adaptive Platform (AP AUTOSAR)",
+        "BSW Layers (MCAL / ECU Abstraction / Services)",
+        "Runtime Environment (RTE)",
+        "Software Components (SWC) & Ports",
+        "COM Stack (COM / PDU Router / CanIf / CanSM)",
+        "AUTOSAR OS (Tasks, Alarms, Schedule Tables)",
+        "Memory Stack (NvM / MemIf / Fee / Fls)",
+        "Diagnostic Stack (DCM / DEM)",
+        "ECU State Manager (EcuM) & Mode Management",
+        "ECU Configuration & ARXML Methodology",
+        "SchM & Inter-Runnable Variables (IRV)",
+    ],
+    "PROTOCOL": [
+        "CAN Bus (Frame Structure, Arbitration, Error Handling)",
+        "CAN FD (Flexible Data-Rate)",
+        "LIN Protocol (Master/Slave, Schedule Table, Checksum)",
+        "Automotive Ethernet & TCP/IP Stack",
+        "SOME/IP (Service-Oriented Middleware over IP)",
+        "DoIP (Diagnostics over IP)",
+        "FlexRay (Static & Dynamic Segment, Cycle)",
+        "SPI / I2C / UART (Embedded Serial Interfaces)",
+        "AUTOSAR COM Stack (PDU / Signal / I-PDU)",
+        "OSI Model in Automotive Context",
+    ],
+    "DIAGNOSTIC": [
+        "UDS Overview & Session Management (0x10 / 0x11)",
+        "Security Access Mechanism (0x27 Seed/Key)",
+        "Read Data by Identifier (0x22) & Write (0x2E)",
+        "DTC Structure, Severity & Fault Memory (0x19)",
+        "Routine Control (0x31)",
+        "Flash Programming & Bootloader Flow (0x34/0x36/0x37)",
+        "Communication Control (0x28) & Tester Present (0x3E)",
+        "Negative Response Codes (NRC) & Error Handling",
+        "OBD-II (SAE J1979) & Mode $02-$09",
+        "AUTOSAR DEM (Diagnostic Event Manager)",
+        "AUTOSAR DCM (Diagnostic Communication Manager)",
+        "KWP2000 (ISO 14230) vs UDS Comparison",
+    ],
 }
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -62,7 +119,7 @@ def load_prompts():
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def fetch_available_models(api_key: str):
-    """Fetch model list from OpenRouter, return list of (id, display_name)."""
+    """Fetch Gemini model list from OpenRouter."""
     try:
         headers = {"Authorization": f"Bearer {api_key}"}
         resp = requests.get(
@@ -70,10 +127,15 @@ def fetch_available_models(api_key: str):
         )
         resp.raise_for_status()
         data = resp.json().get("data", [])
-        models = sorted(data, key=lambda m: m.get("id", ""))
-        return [(m["id"], m.get("name", m["id"])) for m in models]
+        # Only keep Google Gemini models
+        gemini_models = [
+            m for m in data
+            if m.get("id", "").startswith("google/gemini")
+        ]
+        gemini_models = sorted(gemini_models, key=lambda m: m.get("id", ""))
+        return [(m["id"], m.get("name", m["id"])) for m in gemini_models]
     except Exception:
-        return [(DEFAULT_MODEL_ID, "Gemini 2.0 Flash")]
+        return [(DEFAULT_MODEL_ID, "Gemini 2.5 Flash Lite")]
 
 
 def check_connection(model_id: str):
@@ -89,16 +151,18 @@ def check_connection(model_id: str):
         return False, str(e)
 
 
-def fetch_questions(model_id: str, topic_key: str, difficulty: str, prompts: dict):
+def fetch_questions(model_id: str, topic_key: str, difficulty: str, subtopics: list, prompts: dict):
     client = get_client()
     system_prompt = prompts.get(topic_key, "")
     topic_label = TOPICS[topic_key]["label"]
-    user_msg = (
-        f"Hãy sinh 20 câu hỏi trắc nghiệm về {topic_label} ở mức độ {difficulty}. "
-        f"{'Câu hỏi nên đơn giản, kiến thức cơ bản, ít đánh lừa.' if difficulty == 'Easy' else ''}"
-        f"{'Câu hỏi nên có độ khó vừa phải, yêu cầu hiểu nguyên lý.' if difficulty == 'Medium' else ''}"
-        f"{'Câu hỏi nên phức tạp, đòi hỏi kiến thức chuyên sâu, có thể có đáp án gần đúng để thử thách.' if difficulty == 'Hard' else ''}"
+    subs_str = "\n".join(f"- {s}" for s in subtopics) if subtopics else ""
+    subs_note = f"\nPhân bố câu hỏi đều trên các chủ đề sau:\n{subs_str}" if subs_str else ""
+    diff_note = (
+        "Câu hỏi nên đơn giản, kiến thức cơ bản, ít đánh lừa." if difficulty == "Easy"
+        else "Câu hỏi nên có độ khó vừa phải, yêu cầu hiểu nguyên lý." if difficulty == "Medium"
+        else "Câu hỏi nên phức tạp, đòi hỏi kiến thức chuyên sâu, có thể có đáp án gần đúng để thử thách."
     )
+    user_msg = f"Hãy sinh 20 câu hỏi trắc nghiệm về {topic_label} ở mức độ {difficulty}. {diff_note}{subs_note}"
     response = client.chat.completions.create(
         model=model_id,
         messages=[
@@ -121,6 +185,7 @@ def reset_quiz():
     st.session_state.final_answers = {}
     st.session_state.selected_topic = None
     st.session_state.selected_difficulty = None
+    st.session_state.quiz_started = False
 
 
 # ── Sidebar ───────────────────────────────────────────────────────────────────
@@ -215,62 +280,118 @@ def render_sidebar():
 
 def render_home():
     st.markdown("## 📚 Chọn chủ đề kiểm tra")
-    st.markdown("Chọn 1 trong 4 chủ đề bên dưới, sau đó chọn mức độ và nhấn **Start** để bắt đầu.")
+    st.markdown("Luồng: **Topic → Chủ đề con → Mức độ → Start**")
     st.markdown("")
 
+    # ── Step 1: Topic ────────────────────────────────────────────────────────
     cols = st.columns(2)
-    topic_keys = list(TOPICS.keys())
-
-    for idx, key in enumerate(topic_keys):
-        col = cols[idx % 2]
-        with col:
-            is_selected = st.session_state.get("selected_topic") == key
-            btn_label = ("✅ " if is_selected else "") + TOPICS[key]["label"]
+    for idx, key in enumerate(list(TOPICS.keys())):
+        with cols[idx % 2]:
+            is_sel = st.session_state.get("selected_topic") == key
             if st.button(
-                btn_label,
+                ("✅ " if is_sel else "") + TOPICS[key]["label"],
                 use_container_width=True,
                 key=f"topic_btn_{key}",
-                type="primary" if is_selected else "secondary",
+                type="primary" if is_sel else "secondary",
             ):
+                if st.session_state.get("selected_topic") != key:
+                    st.session_state.selected_difficulty = None
                 st.session_state.selected_topic = key
-                st.session_state.selected_difficulty = None
                 st.rerun()
 
-    # ── Difficulty selection ────────────────────────────────────────────────
-    if st.session_state.get("selected_topic"):
-        st.markdown("---")
-        topic_label = TOPICS[st.session_state.selected_topic]["label"]
-        st.markdown(f"### Chủ đề đã chọn: **{topic_label}**")
-        st.markdown("#### Chọn mức độ:")
+    topic_key = st.session_state.get("selected_topic")
+    if not topic_key:
+        return
 
-        diff_cols = st.columns(3)
-        for idx, (dkey, dval) in enumerate(DIFFICULTIES.items()):
-            with diff_cols[idx]:
-                is_diff_selected = st.session_state.get("selected_difficulty") == dkey
-                if st.button(
-                    dval["label"],
-                    use_container_width=True,
-                    key=f"diff_btn_{dkey}",
-                    type="primary" if is_diff_selected else "secondary",
-                ):
-                    st.session_state.selected_difficulty = dkey
-                    st.rerun()
+    # ── Step 2: Subtopics ────────────────────────────────────────────────────
+    st.markdown("---")
+    topic_label = TOPICS[topic_key]["label"]
+    st.markdown(f"### {topic_label} — Chọn chủ đề con:")
 
-        if st.session_state.get("selected_difficulty"):
-            diff_label = DIFFICULTIES[st.session_state.selected_difficulty]["label"]
-            diff_desc  = DIFFICULTIES[st.session_state.selected_difficulty]["desc"]
-            st.info(f"{diff_label} — {diff_desc}")
-            st.markdown("")
+    all_subs = SUBTOPICS[topic_key]
+    sel_key = f"subtopics_{topic_key}"
+    if sel_key not in st.session_state:
+        st.session_state[sel_key] = set(all_subs)
+    elif not isinstance(st.session_state[sel_key], set):
+        st.session_state[sel_key] = set(st.session_state[sel_key])
+
+    ca, cb = st.columns(2)
+    with ca:
+        if st.button("✅ Chọn tất cả", use_container_width=True, key="sel_all"):
+            st.session_state[sel_key] = set(all_subs)
+            st.rerun()
+    with cb:
+        if st.button("❌ Bỏ tất cả", use_container_width=True, key="desel_all"):
+            st.session_state[sel_key] = set()
+            st.rerun()
+
+    # Button grid — 2 columns, toggle on click
+    sub_cols = st.columns(2)
+    for i, sub in enumerate(all_subs):
+        is_sub_sel = sub in st.session_state[sel_key]
+        with sub_cols[i % 2]:
             if st.button(
-                f"🚀 Start — {topic_label} · {diff_label}",
-                type="primary",
+                ("✓ " if is_sub_sel else "") + sub,
                 use_container_width=True,
+                key=f"sub_btn_{topic_key}_{i}",
+                type="primary" if is_sub_sel else "secondary",
             ):
-                st.session_state.questions = None
-                st.session_state.submitted = False
-                st.session_state.final_answers = {}
-                st.session_state.quiz_started = True
+                if is_sub_sel:
+                    st.session_state[sel_key].discard(sub)
+                else:
+                    st.session_state[sel_key].add(sub)
                 st.rerun()
+
+    selected_subs = list(st.session_state[sel_key])
+
+    if not selected_subs:
+        st.warning("⚠️ Vui lòng chọn ít nhất 1 chủ đề.")
+        return
+
+    st.caption(f"✅ Đã chọn {len(selected_subs)}/{len(all_subs)} chủ đề")
+
+    # ── Step 3: Difficulty ───────────────────────────────────────────────────
+    st.markdown("---")
+    st.markdown("#### Chọn mức độ:")
+
+    diff_cols = st.columns(3)
+    for idx, (dkey, dval) in enumerate(DIFFICULTIES.items()):
+        with diff_cols[idx]:
+            is_diff = st.session_state.get("selected_difficulty") == dkey
+            if st.button(
+                dval["label"],
+                use_container_width=True,
+                key=f"diff_btn_{dkey}",
+                type="primary" if is_diff else "secondary",
+            ):
+                st.session_state.selected_difficulty = dkey
+                st.rerun()
+
+    diff = st.session_state.get("selected_difficulty")
+    if not diff:
+        return
+
+    diff_label = DIFFICULTIES[diff]["label"]
+    st.info(f"{diff_label} — {DIFFICULTIES[diff]['desc']}")
+
+    # ── Step 4: Start ────────────────────────────────────────────────────────
+    sub_summary = (
+        ", ".join(selected_subs[:2]) + (f" (+{len(selected_subs) - 2} nữa)" if len(selected_subs) > 2 else "")
+        if len(selected_subs) < len(all_subs)
+        else "Tất cả chủ đề"
+    )
+    st.markdown("")
+    if st.button(
+        f"🚀 Start — {topic_label} · {diff_label} · {sub_summary}",
+        type="primary",
+        use_container_width=True,
+        key="start_btn",
+    ):
+        st.session_state.questions = None
+        st.session_state.submitted = False
+        st.session_state.final_answers = {}
+        st.session_state.quiz_started = True
+        st.rerun()
 
 
 # ── Quiz loading ──────────────────────────────────────────────────────────────
@@ -285,7 +406,8 @@ def render_quiz_loading():
     with st.spinner(f"⏳ Đang tạo 20 câu hỏi **{topic_label}** [{diff_label}], vui lòng chờ..."):
         try:
             model_id = st.session_state.get("selected_model", DEFAULT_MODEL_ID)
-            st.session_state.questions = fetch_questions(model_id, topic_key, difficulty, prompts)
+            subtopics = list(st.session_state.get(f"subtopics_{topic_key}", set(SUBTOPICS.get(topic_key, []))))
+            st.session_state.questions = fetch_questions(model_id, topic_key, difficulty, subtopics, prompts)
             st.rerun()
         except Exception as e:
             st.error(f"❌ Lỗi khi tạo câu hỏi: {e}")
