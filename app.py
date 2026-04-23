@@ -21,7 +21,7 @@ def _get_api_key() -> str:
 
 OPENROUTER_API_KEY = _get_api_key()
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
-DEFAULT_MODEL_ID = "google/gemini-2.5-flash-lite"
+DEFAULT_MODEL_ID = "google/gemini-3-flash-preview"
 PROMPT_FILE = os.path.join(os.path.dirname(__file__), "prompt_template.txt")
 
 NUM_QUESTIONS = 20
